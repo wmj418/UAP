@@ -1,0 +1,7 @@
+Prior Dominance: vgg19 (hybrid)
+Total iters with weights: 4233
+  gauss: 1154 (27.3%)
+  jigsaw: 1666 (39.4%)
+  perlin: 1413 (33.4%)
+  Shannon evenness (mean): 0.2901
+

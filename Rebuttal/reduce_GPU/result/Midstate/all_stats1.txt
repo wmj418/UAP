@@ -1,0 +1,36 @@
+# ==================================================
+# vgg16_hybrid_ns0.01_a0.5_s4.0_pr1.0_t5.0_seed126
+# ==================================================
+total_time:       1993.2 s
+train_time:       1906.0 s  (avg 0.51s/iter)
+test_time:          85.3 s  (avg 8.5s/eval, 10 calls)
+iterations:     3720
+best_FR:        0.9610
+GPU_train_peak:    16316 MB  (训练阶段)
+GPU_test_peak:     16316 MB  (含 FR 评估)
+GPU_total_peak:    16316 MB  (reserved 22118 MB)
+
+# ==================================================
+# vgg19_hybrid_ns0.01_a1.0_s4.0_pr0.9_t5.0_seed126
+# ==================================================
+total_time:       1901.6 s
+train_time:       1821.4 s  (avg 0.54s/iter)
+test_time:          78.6 s  (avg 8.7s/eval, 9 calls)
+iterations:     3381
+best_FR:        0.9540
+GPU_train_peak:    17327 MB  (训练阶段)
+GPU_test_peak:     17327 MB  (含 FR 评估)
+GPU_total_peak:    17327 MB  (reserved 22118 MB)
+
+# ==================================================
+# resnet152_hybrid_ns0.005_a1.0_s4.0_pr0.65_t3.0_seed126
+# ==================================================
+total_time:       2066.7 s
+train_time:       1979.9 s  (avg 0.37s/iter)
+test_time:          83.1 s  (avg 5.9s/eval, 14 calls)
+iterations:     5364
+best_FR:        0.8460
+GPU_train_peak:    13215 MB  (训练阶段)
+GPU_test_peak:     13215 MB  (含 FR 评估)
+GPU_total_peak:    13215 MB  (reserved 21866 MB)
+

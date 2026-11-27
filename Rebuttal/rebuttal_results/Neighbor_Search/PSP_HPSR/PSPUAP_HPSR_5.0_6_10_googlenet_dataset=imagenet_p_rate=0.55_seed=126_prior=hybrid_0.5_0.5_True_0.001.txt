@@ -1,0 +1,5 @@
+the FR of UAP (googlenet) on (alexnet) is 0.64986
+the FR of UAP (googlenet) on (vgg16) is 0.80374
+the FR of UAP (googlenet) on (vgg19) is 0.80696
+the FR of UAP (googlenet) on (resnet152) is 0.59668
+the FR of UAP (googlenet) on (googlenet) is 0.84048

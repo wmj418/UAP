@@ -1,0 +1,25 @@
+
+Step 1: Training HP (α=0) and HPSR (α=0.5) — vgg16
+Paired checkpoints: 26
+Generating 10 fixed prior sets...
+
+==============================================================================================================
+2nd-order curvature on J_base: HP vs HPSR  |  vgg16  |  ρ=0.01
+  Directions: 200 Rademacher (±1), shared for HP & HPSR
+  δ± = clip(δ±ρv, -ε, ε) — boundary clipping allowed (saturated UAPs)
+  D² = L(δ+)-2L(δ)+L(δ-)  |  C = |D²|/(ρ²·|L₀|)
+  Δ = median(HPSR - HP) per checkpoint, then grouped
+==============================================================================================================
+Stage           HP D²    HPSR D²       ΔD²(med)        ΔC(med)    ΔD²<0       HP C     HPSR C   Feasible
+--------------------------------------------------------------------------------------------------------
+Early         -0.3493    -0.2906        +0.2232        -4.0554   3/8       30.0429    26.2778  200/200
+Mid           -0.3499    -0.4831        -0.1542        +6.8622   8/9       24.3081    29.1416  200/200
+Late          -0.1661    -0.1025        -0.0132        +0.4926   6/9       27.1775    25.9328  200/200
+--------------------------------------------------------------------------------------------------------
+Overall       -0.2931    -0.3543        -0.0602        +2.6334  17/26  
+
+  Interpretation:
+    ΔD² < 0: HPSR has more negative 2nd-order difference (more concave curvature).
+    ΔC < 0: HPSR has lower normalized absolute curvature.
+    Δ computed as: median_t( median_s( D²_HPSR(t,s) - D²_HP(t,s) ) ).
+    Boundary clipping applied: δ± = clip(δ±ρv, -ε, ε). Saturated UAPs inevitability clip.

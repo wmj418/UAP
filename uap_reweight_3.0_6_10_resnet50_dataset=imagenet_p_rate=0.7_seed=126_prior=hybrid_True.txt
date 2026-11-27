@@ -1,0 +1,12 @@
+the FR of UAP (resnet50) on (resnet50) is 0.8257
+the FR of UAP (resnet50) on (densenet121) is 0.7044
+the FR of UAP (resnet50) on (mobilenet_v3_large) is 0.74614
+the FR of UAP (resnet50) on (inception_v3) is 0.44656
+the FR of UAP (resnet50) on (resnet50) is 0.82036
+the FR of UAP (resnet50) on (densenet121) is 0.70104
+the FR of UAP (resnet50) on (mobilenet_v3_large) is 0.73636
+the FR of UAP (resnet50) on (inception_v3) is 0.43802
+the FR of UAP (resnet50) on (resnet50) is 0.84008
+the FR of UAP (resnet50) on (densenet121) is 0.6989
+the FR of UAP (resnet50) on (mobilenet_v3_large) is 0.7414
+the FR of UAP (resnet50) on (inception_v3) is 0.44098

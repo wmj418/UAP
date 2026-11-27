@@ -1,0 +1,7 @@
+
+Prior Dominance: googlenet (hybrid)
+Total iters with weights: 4330
+  gauss: 1365 (31.5%)
+  jigsaw: 1440 (33.3%)
+  perlin: 1525 (35.2%)
+  Shannon evenness (mean): 0.9332

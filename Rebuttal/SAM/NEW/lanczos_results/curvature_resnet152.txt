@@ -1,0 +1,25 @@
+
+Step 1: Training HP (α=0) and HPSR (α=1.0) — resnet152
+Paired checkpoints: 25
+Generating 10 fixed prior sets...
+
+==============================================================================================================
+2nd-order curvature on J_base: HP vs HPSR  |  resnet152  |  ρ=0.01
+  Directions: 200 Rademacher (±1), shared for HP & HPSR
+  δ± = clip(δ±ρv, -ε, ε) — boundary clipping allowed (saturated UAPs)
+  D² = L(δ+)-2L(δ)+L(δ-)  |  C = |D²|/(ρ²·|L₀|)
+  Δ = median(HPSR - HP) per checkpoint, then grouped
+==============================================================================================================
+Stage           HP D²    HPSR D²       ΔD²(med)        ΔC(med)    ΔD²<0       HP C     HPSR C   Feasible
+--------------------------------------------------------------------------------------------------------
+Early          3.2447     2.5187        -0.3230        -8.2026   4/8       58.5363    45.2092  200/200
+Mid            3.6999     1.3832        -1.9443       -25.3822   8/8       66.3808    29.1523  200/200
+Late           3.4707     0.9585        -2.5731       -36.9014   9/9       62.3455    31.2645  200/200
+--------------------------------------------------------------------------------------------------------
+Overall        3.4852     1.3122        -2.0343       -26.1221  21/25  
+
+  Interpretation:
+    ΔD² < 0: HPSR has more negative 2nd-order difference (more concave curvature).
+    ΔC < 0: HPSR has lower normalized absolute curvature.
+    Δ computed as: median_t( median_s( D²_HPSR(t,s) - D²_HP(t,s) ) ).
+    Boundary clipping applied: δ± = clip(δ±ρv, -ε, ε). Saturated UAPs inevitability clip.
