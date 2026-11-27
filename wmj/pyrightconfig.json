@@ -1,0 +1,15 @@
+{
+  "exclude": [
+    "**/node_modules",
+    "**/.git",
+    "**/venv",
+    "**/build",
+    "**/dist",
+    "**/tmp",
+    "**/aux_model_weight",
+    "**/artifitial_datas"
+  ],
+  "typeCheckingMode": "off",
+  "reportUnknownVariableType": "none",
+  "reportOptionalMemberAccess": "none"
+}

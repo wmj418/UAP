@@ -1,7 +1,0 @@
-
-Prior Dominance: resnet152 (hybrid)
-Total iters with weights: 4812
-  gauss: 1084 (22.5%)
-  jigsaw: 1928 (40.1%)
-  perlin: 1800 (37.4%)
-  Shannon evenness (mean): 0.2993

@@ -1,0 +1,16 @@
+# Local datasets and generated assets
+*.png
+*.jpg
+*.jpeg
+*.npy
+*.npz
+*.pth
+*.pt
+*.txt
+*.zip
+*.tar
+*.tar.gz
+*.log
+__pycache__/
+.venv/
+.idea/

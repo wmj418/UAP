@@ -1,5 +1,0 @@
-the FR of UAP (alexnet) on (alexnet) is 0.86244
-the FR of UAP (alexnet) on (vgg16) is 0.50604
-the FR of UAP (alexnet) on (vgg19) is 0.48216
-the FR of UAP (alexnet) on (resnet152) is 0.26168
-the FR of UAP (alexnet) on (googlenet) is 0.38116

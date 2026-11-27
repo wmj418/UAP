@@ -1,1 +1,0 @@
-{'gauss': 1319, 'jigsaw': 1191, 'perlin': 1314}

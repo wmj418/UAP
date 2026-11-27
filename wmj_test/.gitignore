@@ -1,0 +1,27 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 数据、模型和实验输出
+data/
+results/
+TorchHub/
+Artificial_Image/
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+
+# 系统文件
+.DS_Store

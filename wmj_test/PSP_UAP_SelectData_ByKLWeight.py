@@ -1,0 +1,414 @@
+import json
+import os
+os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'max_split_size_mb:128'
+import copy
+import torch
+import torch.nn.functional
+import torch.optim as optim
+import torch.storage
+from loss import *
+from strategy import *
+debug = False
+import pandas as pd
+import matplotlib.pyplot as plt
+from collections import Counter
+from torchvision.utils import save_image
+import torch
+import torch.nn as nn
+import random
+import torch
+from semantic_aug_pro import *
+
+def diversify_delta(model, delta, num_copies, device):
+    """
+    Diversify delta by randomly either:
+    - keeping the original delta, OR
+    - cropping a fixed-size square block (side = H/4) and tiling it to full size.
+    """
+    # ===== 统一 delta 为 [1,C,H,W] =====
+    if delta.ndim == 3:
+        delta = delta.unsqueeze(0)
+    elif delta.ndim == 4 and delta.shape[0] == 1:
+        pass
+    else:
+        raise ValueError(f"delta must be [C,H,W] or [1,C,H,W], but got {delta.shape}")
+
+    delta = delta.to(device)
+    C, H, W = delta.shape[1:]
+
+    # ===== 固定方块边长为 H/4 =====
+    k = max(1, H // 4)  # 确保最小为1像素
+
+    diverse = []
+    for _ in range(num_copies):
+        # 随机选择模式：0=保持原样, 1=裁剪并平铺
+        mode = torch.randint(0, 2, (1,)).item()
+
+        if mode == 0:
+            new_delta = delta.clone()
+        else:
+            # 随机裁剪固定边长方块
+            y1 = torch.randint(0, H - k + 1, (1,)).item()
+            x1 = torch.randint(0, W - k + 1, (1,)).item()
+            patch = delta[0, :, y1:y1 + k, x1:x1 + k]  # [C, k, k]
+
+            # 平铺复制覆盖整张图像
+            repeat_y = (H + k - 1) // k
+            repeat_x = (W + k - 1) // k
+            tiled = patch.repeat(1, repeat_y, repeat_x)[:, :H, :W]  # 裁剪至原尺寸
+            new_delta = tiled.unsqueeze(0)
+
+        diverse.append(new_delta)
+
+    return torch.cat(diverse, dim=0)  # [num_copies, C, H, W]
+
+def save_diverse_deltas(diverse_deltas, save_dir="results/diverse_deltas"):
+    os.makedirs(save_dir, exist_ok=True)
+
+    deltas_norm = diverse_deltas.clone()
+
+    # 按通道归一化到 [0,1]，避免灰化
+    for i in range(deltas_norm.size(0)):
+        for c in range(deltas_norm.size(1)):
+            channel = deltas_norm[i, c]
+            c_min, c_max = channel.min(), channel.max()
+            deltas_norm[i, c] = (channel - c_min) / (c_max - c_min + 1e-8)
+
+    # 保存图片
+    for i in range(deltas_norm.size(0)):
+        save_path = os.path.join(save_dir, f"delta_{i:03d}.png")
+        save_image(deltas_norm[i], save_path)
+
+    print(f"Saved {deltas_norm.size(0)} diverse deltas to {save_dir}")
+
+def psp_uap(model, args, device, prior=False):
+    global apply_input_transform
+    max_iter = 10000
+    size = args.delta_size
+    countgauss = 0
+    countjigsaw = 0
+    countperlin = 0
+    sat_threshold = 0.00001
+    sat_prev = 0
+    sat = 0
+    sat_change = 0
+    sat_min = 0.5
+    sat_should_rescale = False
+    num_copies = args.num_copies
+    iter_since_last_fooling = 0
+    iter_since_last_best = 0
+    best_fooling_rate = 0
+    xi_min = -args.epsilon
+    xi_max = args.epsilon
+    iter_num = 0
+    max_angle = args.angle
+    ema_grad = None
+    beta = 0.9  # 平滑系数
+    delta = (xi_min - xi_max) * torch.rand((1, 3, size, size), device=device) + xi_max
+    delta.requires_grad = True
+    # 冷却计数器（若不为 0 表示该类型正在冷却中）
+    activation_diff_history = {
+        "gauss": [],
+        "jigsaw": [],
+        "perlin": []
+    }
+    class_distribution_history = {
+        "gauss": Counter(),
+        "jigsaw": Counter(),
+        "perlin": Counter()
+    }
+    prior_class_distribution_history = {
+        "gauss": Counter(),
+        "jigsaw": Counter(),
+        "perlin": Counter()
+    }
+    max_counts = {"gauss": 0, "jigsaw": 0, "perlin": 0}
+    print(f"Initial norm: {torch.norm(delta, p=np.inf)}")
+    optimizer = optim.Adam([delta], lr=args.uap_lr)
+    val_loader, _ = get_data_loader(args.val_dataset_name, args.data_path, args.surrogate_model,
+                                    batch_size=args.batch_size)
+    args1 = copy.deepcopy(args)
+    args2 = copy.deepcopy(args)
+    args3 = copy.deepcopy(args)
+    # 移动模型到目标设备
+    model = model.to(device)
+    for i in tqdm(range(max_iter)):
+        optimizer.zero_grad()
+        iter_num += 1
+        iter_since_last_fooling += 1
+        random_batch = None
+        if prior is not None:
+            if prior == 'gauss':
+                args = curriculum_strategy_gauss(iter_num, args)
+                random_batch = get_gauss_prior(args=args)
+                countgauss += 1
+
+            elif prior == 'jigsaw':
+                args = curriculum_strategy_jigsaw(iter_num, args)
+                random_batch = get_jigsaw(delta, args, filter=True)
+                countjigsaw +=1
+            elif prior == 'perlin':
+                args = curriculum_strategy_perlin(iter_num, args)
+                random_batch = get_perlin_prior(args=args)
+                countperlin += 1
+            if prior == 'hybrid':
+                # 获取三个先验
+                # 设置并获取高斯先验
+                args1 = curriculum_strategy_gauss(iter_num, args1)
+                gauss_batch = get_gauss_prior(args=args1)
+                # 设置并获取拼图先验
+                args2 = curriculum_strategy_jigsaw(iter_num, args2)
+                jigsaw_batch = get_jigsaw(delta, args2, filter=True)
+
+                # 设置并获取 Perlin 噪声先验
+                args3 = curriculum_strategy_perlin(iter_num, args3)
+                perlin_batch = get_perlin_prior(args=args3)
+                if gauss_batch is not None and jigsaw_batch is not None and perlin_batch is not None:
+                    # 将先验图像转到 device（不加扰动）
+                    # 将所有先验图像转移到指定设备
+                    gauss_prior = gauss_batch.detach().to(device)
+                    jigsaw_prior = jigsaw_batch.detach().to(device)
+                    perlin_prior = perlin_batch.detach().to(device)
+                    def apply_input_transform(semantic_delta, semantic_priors_kd, args, random_batch,
+                                              ):
+                        for j in range(semantic_delta.size(0)):
+                            prob = torch.rand(1)
+                            if prob.item() < 1 / 3:
+                                # 执行旋转填充操作
+                                semantic_delta[j], semantic_priors_kd[j] = rotate_fill_prior(
+                                    semantic_delta[j], semantic_priors_kd[j], args, random_batch, device)
+                            elif prob.item() < 2 / 3:
+                                # 执行缩放变换操作
+                                semantic_delta[j], semantic_priors_kd[j] = scaling_transform(
+                                    semantic_delta[j], semantic_priors_kd[j], args, device)
+                            else:
+                                # 执行混洗操作
+                                semantic_delta[j], semantic_priors_kd[j] = shuffle_only(
+                                    semantic_delta[j], semantic_priors_kd[j],
+                                    num_block=args.shuffle_block)
+
+                        return semantic_delta, semantic_priors_kd
+                    # gauss_semantic = gauss_prior + delta
+                    # gauss_semantic_priors = gauss_semantic.repeat(num_copies, 1, 1, 1).to(device)
+                    # diverse_deltas = diversify_delta(model=model,delta=delta, num_copies=num_copies * gauss_batch.size(0),device=device)
+                    deltas = delta.repeat(num_copies * gauss_batch.size(0), 1, 1, 1)
+                    # diverse_deltas = diversify_delta(delta=delta, model=model,num_copies=num_copies * gauss_batch.size(0),  device="cuda")
+                    # 扩展 prior -> [num_copies, C, H, W]
+                    gauss_prior_expanded = gauss_prior.repeat(num_copies, 1, 1, 1)
+                    # 叠加得到最终 priors
+                    gauss_semantic_priors = (gauss_prior_expanded + deltas).to(device)
+                    for j in range(gauss_semantic_priors.size(0)):
+                        gauss_semantic_priors[j] = random_crop_and_resize(
+                            gauss_semantic_priors[j].unsqueeze(0),
+                            prior=gauss_batch,
+                            scale_crop=(0.08, 1),
+                            ratio_crop=(3. / 4., 4. / 3.)
+                        ).squeeze(0)
+                    gauss_semantic_delta = gauss_semantic_priors.detach() + delta.repeat(
+                        num_copies * gauss_batch.size(0), 1, 1, 1)
+                    gauss_semantic_priors_kd = gauss_semantic_priors.detach()
+
+                    gauss_semantic_delta,gauss_semantic_priors_kd = apply_input_transform(gauss_semantic_delta, gauss_semantic_priors_kd, args1, gauss_batch,
+                                          )
+
+                    # 计算 Gauss 差异
+                    model.eval()
+                    with torch.no_grad():
+                        gauss_semantic_delta_logits = model(gauss_semantic_delta)
+                        gauss_semantic_priors_kd_logits = model(gauss_semantic_priors_kd)
+                    ac_gauss = kd_loss(gauss_semantic_delta_logits, gauss_semantic_priors_kd_logits,T=args1.temper)
+                    # ========================================================
+
+                    # ================== 阶段二：Jigsaw 激活差异 ==================
+                    # jigsaw_semantic = jigsaw_prior + delta
+                    # jigsaw_semantic_priors = jigsaw_semantic.repeat(num_copies, 1, 1, 1).to(device)
+                    # diverse_deltas = diversify_delta(model=model,delta=delta, num_copies=num_copies * jigsaw_batch.size(0),device=device)
+                    # diverse_deltas = diversify_delta(delta=delta,  model=model,num_copies=num_copies * jigsaw_batch.size(0),
+                    #                                          device="cuda")
+                    deltas = delta.repeat(num_copies * jigsaw_batch.size(0), 1, 1, 1)
+                    # 扩展 prior -> [num_copies, C, H, W]
+                    jigsaw_prior_expanded = jigsaw_prior.repeat(num_copies, 1, 1, 1)
+                    # 叠加得到最终 priors
+                    jigsaw_semantic_priors = (jigsaw_prior_expanded + deltas).to(device)
+                    for j in range(jigsaw_semantic_priors.size(0)):
+                        jigsaw_semantic_priors[j] = random_crop_and_resize(
+                            jigsaw_semantic_priors[j].unsqueeze(0),
+                            prior=jigsaw_batch,
+                            scale_crop=(0.08, 1),
+                            ratio_crop=(3. / 4., 4. / 3.)
+                        ).squeeze(0)
+
+                    # jigsaw_semantic_priors = crop_unique_cosine(jigsaw_semantic_priors, jigsaw_batch, model,
+                    #                                            sim_threshold=0.85)
+                    jigsaw_semantic_delta = jigsaw_semantic_priors.detach() + delta.repeat(
+                        num_copies * jigsaw_batch.size(0), 1, 1, 1)
+                    jigsaw_semantic_priors_kd = jigsaw_semantic_priors.detach()
+
+                    jigsaw_semantic_delta, jigsaw_semantic_priors_kd = apply_input_transform(jigsaw_semantic_delta,  jigsaw_semantic_priors_kd, args2, jigsaw_batch,
+                                          )
+                    model.eval()
+                    with torch.no_grad():
+                        jigsaw_semantic_delta_logits = model(jigsaw_semantic_delta)
+                        jigsaw_semantic_priors_kd_logits = model(jigsaw_semantic_priors_kd)
+                    ac_jigsaw = kd_loss(jigsaw_semantic_delta_logits, jigsaw_semantic_priors_kd_logits,T=args2.temper)
+                    # ========================================================
+
+                    # ================== 阶段三：Perlin 激活差异 ==================
+                    # perlin_semantic = perlin_prior + delta
+                    # perlin_semantic_priors = perlin_semantic.repeat(num_copies, 1, 1, 1).to(device)
+
+                    # diverse_deltas = diversify_delta(model=model,delta=delta, num_copies=num_copies * perlin_batch.size(0),device=device)
+                    # diverse_deltas = diversify_delta(delta=delta, model=model, num_copies=num_copies * perlin_batch.size(0),
+                    #                                          device="cuda")
+                    deltas = delta.repeat(num_copies * perlin_batch.size(0), 1, 1, 1)
+                    # 扩展 prior -> [num_copies, C, H, W]
+                    perlin_prior_expanded = perlin_prior.repeat(num_copies, 1, 1, 1)
+                    # 叠加得到最终 priors
+                    perlin_semantic_priors = (perlin_prior_expanded + deltas).to(device)
+                    for j in range(perlin_semantic_priors.size(0)):
+                        perlin_semantic_priors[j] = random_crop_and_resize(
+                            perlin_semantic_priors[j].unsqueeze(0),
+                            prior=perlin_batch,
+                            scale_crop=(0.08, 1),
+                            ratio_crop=(3. / 4., 4. / 3.)
+                        ).squeeze(0)
+
+
+                    perlin_semantic_delta = perlin_semantic_priors.detach() + delta.repeat(
+                        num_copies * perlin_batch.size(0), 1, 1, 1)
+                    perlin_semantic_priors_kd = perlin_semantic_priors.detach()
+
+                    perlin_semantic_delta, perlin_semantic_priors_kd=apply_input_transform(perlin_semantic_delta, perlin_semantic_priors_kd, args3, perlin_batch,
+                                          )
+
+                    def get_preds_per_sample(x, model, device, batch_size=8):
+                        """
+                        按小批量或单样本预测，返回 numpy array
+                        """
+                        model.eval()
+                        preds = []
+                        with torch.no_grad():
+                            for i in range(0, x.size(0), batch_size):
+                                batch = x[i:i + batch_size].to(device)
+                                logits = model(batch)
+                                batch_preds = torch.argmax(logits, dim=1).cpu().numpy()
+                                preds.extend(batch_preds.tolist())
+                        return np.array(preds)
+
+                    # 累积统计
+                    preds_gauss = get_preds_per_sample(gauss_semantic_priors, model, device)
+                    preds_jigsaw = get_preds_per_sample(jigsaw_semantic_priors, model, device)
+                    preds_perlin = get_preds_per_sample(perlin_semantic_priors, model, device)
+
+                    class_distribution_history["gauss"].update(preds_gauss.tolist())
+                    class_distribution_history["jigsaw"].update(preds_jigsaw.tolist())
+                    class_distribution_history["perlin"].update(preds_perlin.tolist())
+
+                    preds_prior_gauss = get_preds_per_sample(gauss_prior_expanded, model, device)
+                    preds_prior_jigsaw = get_preds_per_sample(jigsaw_prior_expanded, model, device)
+                    preds_prior_perlin = get_preds_per_sample(perlin_prior_expanded, model, device)
+
+
+                    prior_class_distribution_history["gauss"].update(preds_prior_gauss.tolist())
+                    prior_class_distribution_history["jigsaw"].update(preds_prior_jigsaw.tolist())
+                    prior_class_distribution_history["perlin"].update(preds_prior_perlin.tolist())
+
+                    model.eval()
+
+                    with torch.no_grad():
+                        perlin_semantic_delta_logits = model(perlin_semantic_delta)
+                        perlin_semantic_priors_kd_logits = model(perlin_semantic_priors_kd)
+                    ac_perlin = kd_loss(perlin_semantic_delta_logits, perlin_semantic_priors_kd_logits,T=args3.temper)
+                    # === 初始化变量 ===
+                    def safe_item(x):
+                        if isinstance(x, torch.Tensor):
+                            return x.mean().item()  # 聚合成标量后取 item
+                        return float(x)
+                    # 记录激活差
+                    ga = safe_item(ac_gauss)
+                    ji = safe_item(ac_jigsaw)
+                    pe = safe_item(ac_perlin)
+                    ac_tensor = torch.tensor([ga, ji, pe], dtype=torch.float32)
+                    mean = ac_tensor.mean()
+                    # print(mean)
+                    norm_diff = (ac_tensor - mean).abs()
+                    sharpness = 4
+                    score = (1/norm_diff) ** sharpness
+                    # score = (1/ac_tensor) ** sharpness
+                    weights_tensor = score / score.sum()
+                    weights = {
+                        "gauss": weights_tensor[0].item(),
+                        "jigsaw": weights_tensor[1].item(),
+                        "perlin": weights_tensor[2].item(),
+                    }
+                    print(weights)
+                    # 找到最大权重的索引
+                    max_idx = torch.argmax(weights_tensor).item()
+                    # 对应先验名字
+                    prior_names = ["gauss", "jigsaw", "perlin"]
+                    max_name = prior_names[max_idx]
+
+                    # 计数加一
+                    max_counts[max_name] += 1
+
+                    print(max_counts)
+        model.zero_grad()
+        if args.re_weight != True:
+            gauss_loss = l2_layer_loss(model, gauss_semantic_delta, args1, device)
+            jigsaw_loss = l2_layer_loss(model, jigsaw_semantic_delta, args2, device)
+            perlin_loss = l2_layer_loss(model, perlin_semantic_delta, args3, device)
+            loss = gauss_loss * weights["gauss"] + jigsaw_loss * weights["jigsaw"] + perlin_loss * weights["perlin"]
+        else:
+            gauss_loss = l2_layer_loss_weight(model, gauss_semantic_delta, gauss_semantic_priors_kd, args1, num_copies,
+                                              device)
+            jigsaw_loss = l2_layer_loss_weight(model, jigsaw_semantic_delta, jigsaw_semantic_priors_kd, args2,
+                                               num_copies, device)
+            perlin_loss = l2_layer_loss_weight(model, perlin_semantic_delta, perlin_semantic_priors_kd, args3,
+                                               num_copies, device)
+            loss = gauss_loss * weights["gauss"] + jigsaw_loss * weights["jigsaw"] + perlin_loss * weights["perlin"]
+
+        loss.backward()
+        optimizer.step()
+        with torch.no_grad():
+            delta.clamp_(xi_min, xi_max)
+        sat_prev = np.copy(sat)
+        sat = get_rate_of_saturation(delta.cpu().detach().numpy(), xi_max)
+        sat_change = np.abs(sat - sat_prev)
+
+        if sat_change < sat_threshold and sat > sat_min:
+            if debug:
+                print(
+                    f"Saturated delta in iter {i} with {sat} > {sat_min}\nChange in saturation: {sat_change} < {sat_threshold}\n")
+            sat_should_rescale = True
+
+        if iter_since_last_fooling > 400 or (sat_should_rescale and iter_since_last_fooling > 200):
+            iter_since_last_fooling = 0
+            np.save(f'results/midState/{args.surrogate_model}_{args.prior}_checkpoint_delta_iter_{i}.npy', delta.cpu().detach().numpy())
+            print("保存成功")
+            print(f"\n高斯图像：{countgauss} 拼图图像：{countjigsaw} 柏林图像：{countperlin}")
+            print("\nGetting latest fooling rate...")
+            save_diverse_deltas(deltas)
+            print("diverse_delta保存成功")
+            current_fooling_rate = get_fooling_rate(model, torch.clamp(delta, xi_min, xi_max), val_loader, device)
+            print(f"\nLatest fooling rate: {current_fooling_rate}")
+
+            if current_fooling_rate > best_fooling_rate:
+                print(f"Best fooling rate thus far: {current_fooling_rate}")
+                best_fooling_rate = current_fooling_rate
+                best_uap = delta
+                print(f"Iter since last best: {iter_since_last_best}")
+            else:
+                iter_since_last_best += 1
+                print(f"Iter since last best: {iter_since_last_best}")
+            if iter_since_last_best >= args.patience_interval:
+                break
+
+        if sat_should_rescale:
+            if iter_since_last_best < args.patience_interval - 1:
+                with torch.no_grad():
+                    delta.data = delta.data / 2
+            else:
+                with torch.no_grad():
+                    delta.data = delta.data * 0.8
+            sat_should_rescale = False
+    return best_uap
